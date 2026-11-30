@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pelamodeleitor"
+version = "0.1.0"
+description = "Build ModelEngine 4 compatible Blockbench models (.bbmodel) from Python: bones, procedural textures, animations, previews, IK and z-fighting fixes."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Pela-Factory" }]
+requires-python = ">=3.9"
+dependencies = ["numpy", "pillow", "scipy"]
+keywords = ["blockbench", "bbmodel", "modelengine", "minecraft", "procedural", "voxel"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/Pela-Factory/pelamodeleitor"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pelamodeleitor = ["data/*.json"]
