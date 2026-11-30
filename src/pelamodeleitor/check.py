@@ -84,14 +84,17 @@ def main(argv=None):
         for an in ([x for x in a.anim] if a.anim else [None]):
             ov += check_anim_overlaps(m, an, dt=a.dt, threshold=a.threshold, min_size=a.min_size)
         ov.sort(key=lambda x: -x[2])
-        worst = {}
+        worst = {}                                 # per bone pair: deepest hit and the animations it shows up in
         for an, t, d, x, y in ov:
-            k = (an, x, y)
-            if k not in worst: worst[k] = (d, t)
+            k = tuple(sorted((x.split("/")[0], y.split("/")[0])))
+            w = worst.setdefault(k, [d, an, t, x, y, set()])
+            w[5].add(an)
         if not worst: print("  ok: none above %.2f px" % a.threshold)
-        for (an, x, y), (d, t) in list(worst.items())[:a.max]:
-            print("  %-14s t=%5.2fs  %s  <->  %s   %.2f px deep" % (an, t, x, y, d))
-        if len(worst) > a.max: print("  ... and %d more" % (len(worst) - a.max))
+        for (bx, by), (d, an, t, x, y, ans) in list(worst.items())[:a.max]:
+            more = sorted(ans - {an})
+            print("  %s <-> %s: %.2f px deep (%s at %.2fs: %s / %s)%s" % (bx, by, d, an, t, x, y,
+                  ("; also in " + ", ".join(more[:6]) + (" ..." if len(more) > 6 else "")) if more else ""))
+        if len(worst) > a.max: print("  ... and %d more bone pairs" % (len(worst) - a.max))
         problems += len(worst)
 
     if a.preview:

@@ -510,10 +510,15 @@ def pose_overlaps(m, pose=None, cubes=None, group_of=None, ignore=(), min_size=1
     return _Overlaps(m, cubes, group_of, ignore, min_size, joints).run(pose, threshold)
 
 
+def _label(c):
+    """'bone' or 'bone/cube' (cube names are often repeated, bone names are unique)"""
+    return c.bone.name if c.name == c.bone.name else "%s/%s" % (c.bone.name, c.name)
+
+
 def check_anim_overlaps(m, anim_name=None, dt=0.1, group_of=None, ignore=(), min_size=1.0, threshold=0.5, joints=True):
     """run :func:`pose_overlaps` on every ``dt`` of each animation (or only ``anim_name``). Pairs that already
     overlap in the rest pose are built that way and are not reported.
-    Returns [(anim, time, depth, cube_a_name, cube_b_name)], deepest first."""
+    Returns [(anim, time, depth, "bone/cube", "bone/cube")], deepest first."""
     ov = _Overlaps(m, None, group_of, ignore, min_size, joints)
     rest = {frozenset((id(a), id(b))) for _, a, b in ov.run(None, threshold)}
     out = []
@@ -524,5 +529,5 @@ def check_anim_overlaps(m, anim_name=None, dt=0.1, group_of=None, ignore=(), min
             t = round(min(an["length"], i * dt), 4)
             for d, a, b in ov.run(m.sample(an["name"], t), threshold):
                 if frozenset((id(a), id(b))) in rest: continue
-                out.append((an["name"], t, round(d, 3), a.name, b.name))
+                out.append((an["name"], t, round(d, 3), _label(a), _label(b)))
     return sorted(out, key=lambda x: -x[2])
