@@ -2,9 +2,11 @@
 
 Build **Blockbench models (`.bbmodel`) for ModelEngine 4** from plain Python code: bones, cubes,
 textures painted by code, keyframe animations and previews, without opening Blockbench.
-It also ships the tools that make code-built models behave in game: a **z-fighting detector and fixer**,
+It also ships the tools that make models behave in game: a **z-fighting detector and fixer**,
 a **MEG4 sanity check**, **inverse kinematics** for feet planted on the floor, a **limb overlap check**
 and a small **voxel toolkit** for structures.
+
+The checks also work on **any existing `.bbmodel`**, hand-made in Blockbench or not, from the command line.
 
 ![walker example](docs/walker.png)
 
@@ -25,6 +27,35 @@ pip install -e .
 ```
 
 Dependencies: `numpy`, `pillow`, `scipy`. Optional: `ffmpeg` on your PATH for MP4 previews (GIFs need nothing extra).
+
+## Check any .bbmodel (no coding needed)
+
+```bash
+pelamodeleitor-check my_mob.bbmodel
+```
+
+```
+my_mob.bbmodel: 49 bones, 791 cubes, 30 animations
+
+MEG4 rules
+  cube 'arm_pad' rotation (('x', 10.0), ('z', 20.0)): MEG4 needs one axis, a multiple of 22.5 within +-45
+
+Z-fighting (coplanar overlapping faces that flicker in game)
+  o206.up  <->  o193.up   area 25.67, 0.027 apart
+  ...
+```
+
+| Option | |
+|---|---|
+| `--fix fixed.bbmodel` | pushes z-fighting faces 0.06 apart and saves a copy; only the `from`/`to` of the moved cubes change, the rest of the file stays byte-for-byte the same data |
+| `--overlaps` | plays every animation and reports parts of different bones that sink into each other (a shoulder pad entering the chest during an attack), with time and depth. Joints (parent/child bones) and contacts already present in the rest pose are ignored |
+| `--anim NAME` | only that animation (repeatable) |
+| `--preview DIR` | renders view and animation sheets with the model's own textures |
+| `--threshold`, `--min-size`, `--dt`, `--gap`, `--max` | tuning, see `--help` |
+
+Faces without texture or with a fully transparent texture area are not reported as z-fighting.
+Meshes and locators are skipped; Molang keyframes are read as 0. From Python: `m = load_bbmodel(path)` gives a
+`Model` that every tool below accepts, and `m.export(path)` saves it back.
 
 ## Minimal example
 
@@ -77,6 +108,8 @@ A material is just a function `fn(canvas)` that paints one face; write your own 
 
 | Tool | What it does |
 |---|---|
+| `load_bbmodel(path)` / `save_bbmodel(m, path)` | open any `.bbmodel` (box UV, per-face UV, inflate, free rotations, Blockbench 4 and 5) as a `Model`; save back only what changed |
+| `pelamodeleitor-check` | command-line report of everything below for any file (see above) |
 | `zfight(m)` | lists pairs of faces that are coplanar (within 0.035) and overlap, ignoring overlaps hidden inside other cubes. These flicker in game. |
 | `fix_zfight(m)` | pushes the smaller face of each pair out by 0.06 until nothing is left; returns `(moved, remaining)` |
 | `check_model(m)` | MEG4 sanity: duplicated bone names and cube rotations that are not single-axis multiples of 22.5° within ±45° |

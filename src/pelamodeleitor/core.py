@@ -185,7 +185,20 @@ class Cube:
         self.name, self.frm, self.to, self.bone, self.mat, self.rot = name, list(frm), list(to), bone, mat, rot
         self.faces = faces or FACES
         self.uuid = U(); self.uv = {}; self.seam = (); self.noedge = (); bone.children.append(self)
+        self.rot3 = None; self.pivot = None      # imported cubes: full (x, y, z) rotation about `pivot`
     def size(self): return [self.to[i]-self.frm[i] for i in range(3)]
+    def rot_vec(self):
+        """cube rotation as (x, y, z) degrees, or None"""
+        if self.rot3 is not None and any(self.rot3): return list(self.rot3)
+        if self.rot:
+            r = [0, 0, 0]; r["xyz".index(self.rot[0])] = self.rot[1]; return r
+        return None
+    def rot_matrix(self):
+        """4x4 rotation of the cube about its pivot (its centre unless imported with another origin)"""
+        r = self.rot_vec()
+        if r is None: return np.eye(4)
+        piv = self.pivot if self.pivot is not None else [(self.frm[i]+self.to[i])/2 for i in range(3)]
+        return _about(piv, _rot(r))
     def face_wh(self, f):
         dx,dy,dz = self.size()
         return {"north":(dx,dy),"south":(dx,dy),"east":(dz,dy),"west":(dz,dy),"up":(dx,dz),"down":(dx,dz)}[f]
@@ -284,6 +297,7 @@ class Model:
 
     # ------------------------------------------------------------ atlas
     def _pack(self):
+        if getattr(self, "source", None) is not None: return     # imported model: keeps its own textures
         p = self.ppu
         rects = []
         flats = {}                                   # flat-colour materials (mat.flat): every face shares one 8x8 cell
@@ -339,6 +353,9 @@ class Model:
                            "start_delay": "", "loop_delay": "", "animators": animators})
 
     def export(self, path):
+        if getattr(self, "source", None) is not None:
+            from .bbio import save_bbmodel
+            return save_bbmodel(self, path)
         self._pack()
         sc = self.tex / self.tex
         els = []
@@ -422,12 +439,13 @@ class Model:
             if M is None:
                 M = mats[id(c.bone)] = self._bone_mat(c.bone, pose)
             if abs(np.linalg.det(M[:3,:3])) < 1e-12: continue   # hidden bone (scale 0): not visible
-            if c.rot:
-                r = [0,0,0]; r["xyz".index(c.rot[0])] = c.rot[1]
-                M = M @ _about([(c.frm[i]+c.to[i])/2 for i in range(3)], _rot(r))
+            if c.rot or c.rot3 is not None:
+                M = M @ c.rot_matrix()
             x0,y0,z0 = c.frm; x1,y1,z1 = c.to
             for f in FACES:
-                ux, uy, pw, ph = c.uv[f]
+                uvf = c.uv.get(f)
+                if uvf is None: continue                 # imported face without texture
+                ux, uy, pw, ph = uvf[:4]; frot = uvf[4] if len(uvf) > 4 else 0
                 if f=="north": a=(x1,y1,z0); du=(x0-x1,0,0); dv=(0,y0-y1,0); n=(0,0,-1)
                 if f=="south": a=(x0,y1,z1); du=(x1-x0,0,0); dv=(0,y0-y1,0); n=(0,0,1)
                 if f=="east":  a=(x1,y1,z1); du=(0,0,z0-z1); dv=(0,y0-y1,0); n=(1,0,0)
@@ -462,7 +480,12 @@ class Model:
                 if not iy.size: continue
                 s = s[iy, ix]; t = t[iy, ix]
                 z = P0[2] + s*PU[2] + t*PV[2]
-                tu = np.minimum((s*pw).astype(int), pw-1) + ux; tv = np.minimum((t*ph).astype(int), ph-1) + uy
+                if frot == 90: s, t = t, 1 - s
+                elif frot == 180: s, t = 1 - s, 1 - t
+                elif frot == 270: s, t = 1 - t, s
+                tu = np.clip(np.floor(ux + s*pw), math.floor(min(ux, ux+pw)), max(math.floor(min(ux, ux+pw)), math.ceil(max(ux, ux+pw))-1))
+                tv = np.clip(np.floor(uy + t*ph), math.floor(min(uy, uy+ph)), max(math.floor(min(uy, uy+ph)), math.ceil(max(uy, uy+ph))-1))
+                tu = np.clip(tu, 0, tex.shape[1]-1).astype(int); tv = np.clip(tv, 0, tex.shape[0]-1).astype(int)
                 texel = tex[tv, tu]
                 gy = iy + by0; gx = ix + bx0
                 ok = (texel[:, 3] > 10) & (z < zb[gy, gx])
@@ -625,7 +648,13 @@ def check_model(m):
             if isinstance(ch, Bone): rec(ch)
     rec(m.root)
     dup = sorted({n for n in names if names.count(n) > 1})
-    bad = [(c.name, c.rot) for c in m.cubes if c.rot and (abs(c.rot[1]) > 45 or abs(c.rot[1] / 22.5 - round(c.rot[1] / 22.5)) > 1e-6)]
+    bad = []
+    for c in m.cubes:
+        r = c.rot_vec()
+        if r is None: continue
+        nz = [(ax, a) for ax, a in zip("xyz", r) if abs(a) > 1e-6]
+        if len(nz) > 1 or any(abs(a) > 45 or abs(a / 22.5 - round(a / 22.5)) > 1e-6 for _, a in nz):
+            bad.append((c.name, tuple(nz) if len(nz) > 1 else nz[0]))
     return dup, bad
 
 def _limb(self, parent, p0, p1, wh, mat, name, bone_name=None, extra=0.0):
@@ -641,9 +670,8 @@ _FN = {"north": (0, 0, -1), "south": (0, 0, 1), "east": (1, 0, 0), "west": (-1, 
 
 def _cube_M(m, c):
     M = m._bone_mat(c.bone)
-    if c.rot:
-        r = [0, 0, 0]; r["xyz".index(c.rot[0])] = c.rot[1]
-        M = M @ _about([(c.frm[i] + c.to[i]) / 2 for i in range(3)], _rot(r))
+    if c.rot or c.rot3 is not None:
+        M = M @ c.rot_matrix()
     return M
 
 def _face_corners(c, f):
@@ -674,6 +702,21 @@ def _ccw(poly):
     s = sum(poly[i][0]*poly[(i+1) % len(poly)][1] - poly[(i+1) % len(poly)][0]*poly[i][1] for i in range(len(poly)))
     return poly if s > 0 else poly[::-1]
 
+def _face_visible(m, c, f):
+    """False for faces that cannot flicker: no texture, or a fully transparent texture region (imported models)"""
+    if getattr(m, "source", None) is None: return True
+    uv = c.uv.get(f)
+    if uv is None: return False
+    key = ("_vis", f)
+    if key not in c.__dict__:
+        a = getattr(m, "_alpha", None)
+        if a is None: a = m._alpha = np.array(m.img)[:, :, 3]
+        x0, x1 = sorted((uv[0], uv[0] + uv[2])); y0, y1 = sorted((uv[1], uv[1] + uv[3]))
+        X0, Y0 = max(0, int(math.floor(x0))), max(0, int(math.floor(y0)))
+        X1, Y1 = max(X0 + 1, int(math.ceil(x1))), max(Y0 + 1, int(math.ceil(y1)))
+        c.__dict__[key] = bool((a[Y0:Y1, X0:X1] > 10).any())
+    return c.__dict__[key]
+
 def zfight(m, eps=0.035, min_area=0.004, hidden_ok=True):
     """pairs of same-facing faces that are (nearly) coplanar and overlap -> z-fighting in game.
     Overlaps buried inside another cube's volume are invisible and skipped (hidden_ok)."""
@@ -682,6 +725,7 @@ def zfight(m, eps=0.035, min_area=0.004, hidden_ok=True):
         if _skip_bone(c.bone): continue
         M = _cube_M(m, c); Ms[id(c)] = (c, M, np.linalg.inv(M))
         for f in FACES:
+            if not _face_visible(m, c, f): continue
             n = M[:3, :3] @ np.array(_FN[f], float)
             pts = [(M @ np.array(list(p) + [1.0]))[:3] for p in _face_corners(c, f)]
             faces.append((n, float(n @ pts[0]), pts, c, f))

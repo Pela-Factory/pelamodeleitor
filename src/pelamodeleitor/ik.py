@@ -374,9 +374,8 @@ def cube_obb(m, c, pose=None):
     """oriented box of a cube in the world: (centre (3,), 3x3 axes with half-size in the columns).
     ``pose`` is keyed by uuid (as ``Model.sample`` returns)."""
     M = m._bone_mat(c.bone, pose)
-    if c.rot:
-        r = [0, 0, 0]; r["xyz".index(c.rot[0])] = c.rot[1]
-        M = M @ _about([(c.frm[i] + c.to[i]) / 2 for i in range(3)], _rot(r))
+    if c.rot or c.rot3 is not None:
+        M = M @ c.rot_matrix()
     ctr = np.array([(c.frm[i] + c.to[i]) / 2 for i in range(3)] + [1.0])
     h = np.array([(c.to[i] - c.frm[i]) / 2 for i in range(3)])
     return (M @ ctr)[:3], M[:3, :3] * h
@@ -446,40 +445,84 @@ def group_by_prefix(prefixes):
     return g
 
 
-def pose_overlaps(m, pose=None, cubes=None, group_of=None, ignore=(), min_size=1.0, threshold=0.5):
+def _related(a, b):
+    """True if bone a is b, or one is the direct parent of the other (a joint)"""
+    return a is b or a.parent is b or b.parent is a
+
+
+class _Overlaps:
+    """pre-filtered cube pairs for repeated pose_overlaps calls (same cubes, groups and ignores)"""
+    def __init__(self, m, cubes=None, group_of=None, ignore=(), min_size=1.0, joints=True):
+        from .core import _skip_bone
+        group_of = group_of or (lambda c: c.bone.name)
+        self.cs = [c for c in (cubes or m.cubes) if not _skip_bone(c.bone) and max(c.size()) >= min_size]
+        gs = [group_of(c) for c in self.cs]
+        ig = {frozenset(p) for p in ignore}
+        n = len(self.cs)
+        ok = np.ones((n, n), bool)
+        gid = {}
+        g = np.array([gid.setdefault(x, len(gid)) for x in gs])
+        ok &= g[:, None] != g[None, :]
+        for pair in ig:
+            pr = list(pair)
+            ia = np.array([x == pr[0] for x in gs]); ib = np.array([x == pr[-1] for x in gs])
+            ok &= ~(ia[:, None] & ib[None, :]); ok &= ~(ib[:, None] & ia[None, :])
+        if joints:
+            bones = list({id(c.bone): c.bone for c in self.cs}.values())
+            bi = {id(b): k for k, b in enumerate(bones)}
+            rel = np.array([[_related(a, b) for b in bones] for a in bones])
+            cb = np.array([bi[id(c.bone)] for c in self.cs])
+            ok &= ~rel[cb[:, None], cb[None, :]]
+        self.ok = np.triu(ok, 1)
+        self.m = m
+        self.local = []
+        for c in self.cs:
+            Mr = c.rot_matrix()
+            ctr = np.array([(c.frm[i] + c.to[i]) / 2 for i in range(3)] + [1.0])
+            h = np.array([(c.to[i] - c.frm[i]) / 2 for i in range(3)])
+            self.local.append(((Mr @ ctr), Mr[:3, :3] * h))
+
+    def run(self, pose=None, threshold=0.5):
+        n = len(self.cs)
+        if n < 2: return []
+        mats = {}
+        C = np.zeros((n, 3)); E = np.zeros((n, 3, 3))
+        for k, c in enumerate(self.cs):
+            M = mats.get(id(c.bone))
+            if M is None: M = mats[id(c.bone)] = self.m._bone_mat(c.bone, pose)
+            lc, le = self.local[k]
+            C[k] = (M @ lc)[:3]; E[k] = M[:3, :3] @ le
+        R = np.linalg.norm(E, axis=(1, 2))
+        D = np.linalg.norm(C[:, None, :] - C[None, :, :], axis=2)
+        i, j = np.nonzero(self.ok & (D < R[:, None] + R[None, :]))
+        if not len(i): return []
+        d = obb_depths(C[i], E[i], C[j], E[j])
+        keep = d > threshold
+        return sorted(((float(dd), self.cs[a], self.cs[b]) for dd, a, b in zip(d[keep], i[keep], j[keep])), key=lambda x: -x[0])
+
+
+def pose_overlaps(m, pose=None, cubes=None, group_of=None, ignore=(), min_size=1.0, threshold=0.5, joints=True):
     """cube pairs from different groups that sink more than ``threshold`` into each other in this pose.
-    group_of(cube) -> key (default: bone name, so a limb split into several bones should use
-    :func:`group_by_prefix`). ``ignore`` = pairs of group keys that may touch (a hand gripping a weapon).
-    Returns [(depth, cube_a, cube_b)] sorted deepest first."""
-    from .core import _skip_bone
-    group_of = group_of or (lambda c: c.bone.name)
-    cs = [c for c in (cubes or m.cubes) if not _skip_bone(c.bone) and max(c.size()) >= min_size]
-    ig = {frozenset(p) for p in ignore}
-    boxes = [cube_obb(m, c, pose) for c in cs]
-    gs = [group_of(c) for c in cs]
-    rad = [float(np.linalg.norm(e)) for _, e in boxes]
-    out = []
-    for i in range(len(cs)):
-        for j in range(i + 1, len(cs)):
-            if gs[i] == gs[j] or frozenset((gs[i], gs[j])) in ig: continue
-            if np.linalg.norm(boxes[i][0] - boxes[j][0]) > rad[i] + rad[j]: continue
-            d = obb_depth(boxes[i], boxes[j])
-            if d > threshold: out.append((d, cs[i], cs[j]))
-    return sorted(out, key=lambda x: -x[0])
+    group_of(cube) -> key (default: bone name; a limb split into several bones can use :func:`group_by_prefix`).
+    ``ignore`` = pairs of group keys that may touch (a hand gripping a weapon). ``joints=True`` also ignores
+    cubes of a bone and its direct parent (they meet at the joint). Returns [(depth, cube_a, cube_b)],
+    deepest first."""
+    return _Overlaps(m, cubes, group_of, ignore, min_size, joints).run(pose, threshold)
 
 
-def check_anim_overlaps(m, anim_name=None, dt=0.1, group_of=None, ignore=(), min_size=1.0, threshold=0.5):
+def check_anim_overlaps(m, anim_name=None, dt=0.1, group_of=None, ignore=(), min_size=1.0, threshold=0.5, joints=True):
     """run :func:`pose_overlaps` on every ``dt`` of each animation (or only ``anim_name``). Pairs that already
     overlap in the rest pose are built that way and are not reported.
     Returns [(anim, time, depth, cube_a_name, cube_b_name)], deepest first."""
-    rest = {frozenset((id(a), id(b))) for _, a, b in pose_overlaps(m, None, None, group_of, ignore, min_size, threshold)}
+    ov = _Overlaps(m, None, group_of, ignore, min_size, joints)
+    rest = {frozenset((id(a), id(b))) for _, a, b in ov.run(None, threshold)}
     out = []
     for an in m.anims:
         if anim_name and an["name"] != anim_name: continue
         n = max(1, int(round(an["length"] / dt)))
         for i in range(n + 1):
             t = round(min(an["length"], i * dt), 4)
-            for d, a, b in pose_overlaps(m, m.sample(an["name"], t), None, group_of, ignore, min_size, threshold):
+            for d, a, b in ov.run(m.sample(an["name"], t), threshold):
                 if frozenset((id(a), id(b))) in rest: continue
                 out.append((an["name"], t, round(d, 3), a.name, b.name))
     return sorted(out, key=lambda x: -x[2])

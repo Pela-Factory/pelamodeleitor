@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pelamodeleitor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Build ModelEngine 4 compatible Blockbench models (.bbmodel) from Python: bones, procedural textures, animations, previews, IK and z-fighting fixes."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -17,6 +17,9 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Topic :: Multimedia :: Graphics :: 3D Modeling",
 ]
+
+[project.scripts]
+pelamodeleitor-check = "pelamodeleitor.check:main"
 
 [project.optional-dependencies]
 test = ["pytest"]

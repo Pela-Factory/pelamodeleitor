@@ -10,6 +10,7 @@ from .core import (Model, Bone, Cube, Canvas, FACES, ZG, check_model, zfight, fi
                    wmat, flat_w, holstein_w, spot_field, yshade, noise3, texel_pos, face_normal, text_px,
                    wave, blink, euler_zyx, front_z, seg_dist)
 from .wmaterials import *                # noqa: F401,F403
-from . import ik, preview, vox, blocks, wmaterials   # noqa: F401
+from .bbio import load_bbmodel, save_bbmodel   # noqa: F401
+from . import ik, preview, vox, blocks, wmaterials, bbio   # noqa: F401
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
